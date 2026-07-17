@@ -1,0 +1,74 @@
+# Despliegue en Coolify (Docker Compose Empty / Build Pack: Compose).
+#
+# Las variables SERVICE_* son "magic variables" de Coolify: las genera y las
+# persiste en el primer despliegue, así que no hay secretos escritos aquí.
+#   SERVICE_FQDN_<SERVICIO>_<PUERTO> -> dominio + certificado + labels de Traefik
+#   SERVICE_USER_<ID> / SERVICE_PASSWORD_<ID> -> credenciales aleatorias
+#   SERVICE_BASE64_64_<ID> -> secreto aleatorio de 64 bytes
+#
+# Ningún puerto se publica al host: Coolify enruta por su proxy.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - SERVICE_FQDN_API_8000
+      - MONGO_URI=mongodb://${SERVICE_USER_MONGO}:${SERVICE_PASSWORD_MONGO}@mongo:27017/?authSource=admin
+      - MONGO_DB=${MONGO_DB:-clinica}
+      - JWT_SECRET=${SERVICE_BASE64_64_JWT}
+      - JWT_ALGORITHM=HS256
+      - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      # La imagen slim no trae curl; se usa el propio Python.
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5).status==200 else 1)",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${SERVICE_USER_MONGO}
+      - MONGO_INITDB_ROOT_PASSWORD=${SERVICE_PASSWORD_MONGO}
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  mongo-express:
+    image: mongo-express:1.0.2
+    restart: unless-stopped
+    environment:
+      - SERVICE_FQDN_MONGOEXPRESS_8081
+      - ME_CONFIG_MONGODB_URL=mongodb://${SERVICE_USER_MONGO}:${SERVICE_PASSWORD_MONGO}@mongo:27017/?authSource=admin
+      - ME_CONFIG_MONGODB_ENABLE_ADMIN=true
+      # Basic auth obligatoria: sin esto el panel queda abierto en internet.
+      - ME_CONFIG_BASICAUTH=true
+      - ME_CONFIG_BASICAUTH_USERNAME=${SERVICE_USER_MONGOEXPRESS}
+      - ME_CONFIG_BASICAUTH_PASSWORD=${SERVICE_PASSWORD_MONGOEXPRESS}
+      - ME_CONFIG_SITE_COOKIESECRET=${SERVICE_BASE64_64_MEXPRESSCOOKIE}
+      - ME_CONFIG_SITE_SESSIONSECRET=${SERVICE_BASE64_64_MEXPRESSSESSION}
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+volumes:
+  mongo_data:
