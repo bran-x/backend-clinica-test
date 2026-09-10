@@ -1,0 +1,49 @@
+Project backend_clinica {
+  database_type: 'MongoDB'
+  Note: 'ERD generado desde app/models.py y app/database.py. Sin FKs reales (Mongo); relacion logica marcada via Ref.'
+}
+
+Table users {
+  id objectid [pk, note: '_id']
+  username varchar [unique, not null]
+  password_hash varchar [not null]
+  full_name varchar [not null]
+  role varchar [not null, note: 'enum: admin | dentist | staff']
+  created_at datetime [not null]
+}
+
+Table patients {
+  id objectid [pk, note: '_id']
+  first_name varchar [not null]
+  last_name varchar [not null]
+  document_id varchar [unique, not null]
+  email varchar
+  phone varchar
+  birth_date date
+  notes varchar
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    (last_name, first_name)
+  }
+}
+
+Table appointments {
+  id objectid [pk, note: '_id']
+  patient_id objectid [not null, note: 'ref logico a patients.id, sin FK real en Mongo']
+  dentist_name varchar [not null, note: 'texto libre, no ref a users']
+  starts_at datetime [not null]
+  duration_minutes int [not null, default: 30]
+  reason varchar [not null]
+  status varchar [not null, note: 'enum: scheduled | completed | cancelled']
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    (dentist_name, starts_at)
+    patient_id
+  }
+}
+
+Ref: appointments.patient_id > patients.id

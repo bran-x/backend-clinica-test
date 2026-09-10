@@ -116,7 +116,7 @@ async def update_patient(patient_id: str, payload: PatientUpdate) -> Any:
     "/{patient_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Eliminar paciente",
-    description="Borra también todas sus citas (cascada).",
+    description="Borra también sus citas, historia clínica y planes de tratamiento (cascada).",
 )
 async def delete_patient(patient_id: str) -> Response:
     await _get_or_404(patient_id)
@@ -124,5 +124,7 @@ async def delete_patient(patient_id: str) -> Response:
 
     db = get_db()
     await db.appointments.delete_many({"patient_id": oid})
+    await db.clinical_records.delete_many({"patient_id": oid})
+    await db.treatment_plans.delete_many({"patient_id": oid})
     await db.patients.delete_one({"_id": oid})
     return Response(status_code=status.HTTP_204_NO_CONTENT)

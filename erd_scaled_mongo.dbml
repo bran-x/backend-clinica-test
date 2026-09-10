@@ -1,0 +1,367 @@
+Project backend_clinica_scaled_mongo {
+  database_type: 'MongoDB'
+  Note: '''
+  ERD ampliado 100% Mongo (variante de erd_scaled.dbml).
+  Sin FKs reales ni tablas join: relaciones 1-N chicas van embebidas
+  (subdocumentos/arrays), relaciones N-N o colecciones grandes van
+  referenciadas por ObjectId. Refs aqui son logicas (validadas en app),
+  no constraints de DB.
+  '''
+}
+
+// ============ ORGANIZACION / MULTI-SEDE ============
+
+Table clinics {
+  id objectid [pk, note: '_id']
+  name varchar [not null]
+  tax_id varchar [unique, note: 'RUC/NIT']
+  address varchar
+  phone varchar
+  email varchar
+  timezone varchar [default: 'America/Lima']
+  is_active boolean [default: true]
+  created_at datetime [not null]
+}
+
+Table rooms {
+  id objectid [pk, note: '_id']
+  clinic_id objectid [not null]
+  name varchar [not null, note: 'Consultorio 1, Silla 2']
+  equipment_notes varchar
+  is_active boolean [default: true]
+}
+
+// ============ USUARIOS / AUTH / RBAC ============
+
+Table roles {
+  id objectid [pk, note: '_id. coleccion chica, cacheable']
+  name varchar [unique, not null, note: 'admin, dentist, hygienist, receptionist, accountant']
+  permissions varchar [note: 'array embebido de codigos: ["patients.read", "invoices.void"]']
+}
+
+Table users {
+  id objectid [pk, note: '_id']
+  clinic_id objectid [note: 'sede base']
+  username varchar [unique, not null]
+  email varchar [unique]
+  password_hash varchar [not null]
+  full_name varchar [not null]
+  phone varchar
+  status varchar [not null, default: 'active', note: 'active|suspended|invited']
+  roles varchar [not null, note: 'array embebido: [{role_id, clinic_id}] - rol puede variar por sede']
+  mfa_enabled boolean [default: false]
+  last_login_at datetime
+  created_at datetime [not null]
+  updated_at datetime [not null]
+}
+
+Table refresh_tokens {
+  id objectid [pk, note: '_id']
+  user_id objectid [not null]
+  token_hash varchar [not null]
+  expires_at datetime [not null, note: 'TTL index en Mongo pa auto-borrado']
+  revoked_at datetime
+  created_at datetime [not null]
+}
+
+// ============ ODONTOLOGOS / DISPONIBILIDAD ============
+
+Table specialties {
+  id objectid [pk, note: '_id. catalogo chico']
+  name varchar [unique, not null, note: 'Ortodoncia, Endodoncia, Periodoncia']
+}
+
+Table dentists {
+  id objectid [pk, note: '_id']
+  user_id objectid [unique, not null]
+  license_number varchar [unique]
+  bio varchar
+  color_hex varchar
+  specialty_ids varchar [note: 'array embebido de ObjectId -> specialties']
+  work_schedule varchar [note: 'array embebido: [{weekday, start_time, end_time, clinic_id}]']
+  schedule_exceptions varchar [note: 'array embebido: [{date, is_available, reason}]']
+}
+
+// ============ PACIENTES ============
+
+Table insurance_providers {
+  id objectid [pk, note: '_id. catalogo chico']
+  name varchar [unique, not null]
+  contact_info varchar
+}
+
+Table patients {
+  id objectid [pk, note: '_id']
+  clinic_id objectid [not null]
+  first_name varchar [not null]
+  last_name varchar [not null]
+  document_type varchar [note: 'DNI, CE, pasaporte']
+  document_id varchar [not null]
+  email varchar
+  phone varchar
+  birth_date date
+  gender varchar
+  address varchar
+  emergency_contact_name varchar
+  emergency_contact_phone varchar
+  blood_type varchar
+  allergies varchar
+  medical_conditions varchar
+  notes varchar
+  referred_by varchar
+  tags varchar [note: 'array embebido de strings: ["VIP","moroso"]']
+  insurances varchar [note: 'array embebido: [{insurance_provider_id, policy_number, coverage_notes, valid_until}]']
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    (clinic_id, document_id) [unique]
+    (last_name, first_name)
+  }
+}
+
+Table patient_documents {
+  id objectid [pk, note: '_id. coleccion propia (archivos pueden crecer mucho, no embebir)']
+  patient_id objectid [not null]
+  uploaded_by objectid [not null, note: 'ref users.id']
+  file_url varchar [not null]
+  file_type varchar [note: 'xray, consent_form, id_scan']
+  description varchar
+  created_at datetime [not null]
+}
+
+// ============ CITAS ============
+
+Table appointments {
+  id objectid [pk, note: '_id']
+  clinic_id objectid [not null]
+  patient_id objectid [not null]
+  dentist_id objectid [not null]
+  room_id objectid
+  status varchar [not null, note: 'enum embebido: scheduled|confirmed|checked_in|in_progress|completed|cancelled|no_show']
+  starts_at datetime [not null]
+  duration_minutes int [not null, default: 30]
+  reason varchar [not null]
+  cancellation_reason varchar
+  reminders varchar [note: 'array embebido: [{channel, scheduled_for, sent_at, status}]']
+  created_by objectid [note: 'ref users.id']
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    (dentist_id, starts_at)
+    (room_id, starts_at)
+    patient_id
+  }
+}
+
+Table waitlist_entries {
+  id objectid [pk, note: '_id']
+  clinic_id objectid [not null]
+  patient_id objectid [not null]
+  dentist_id objectid
+  desired_from date
+  desired_to date
+  notes varchar
+  status varchar [default: 'open', note: 'open|matched|closed']
+  created_at datetime [not null]
+}
+
+// ============ HISTORIA CLINICA / ODONTOGRAMA ============
+
+Table teeth {
+  id objectid [pk, note: '_id. catalogo estatico, casi mejor const en app que coleccion']
+  fdi_code varchar [unique, not null, note: 'notacion FDI 11-48']
+  name varchar
+}
+
+Table clinical_records {
+  id objectid [pk, note: '_id']
+  patient_id objectid [not null]
+  appointment_id objectid [note: 'visita asociada si aplica']
+  dentist_id objectid [not null]
+  chief_complaint varchar
+  diagnosis varchar
+  notes varchar
+  odontogram_entries varchar [note: 'array embebido: [{tooth_fdi, surface, condition, notes}]']
+  created_at datetime [not null]
+}
+
+// ============ CATALOGO CLINICO / TRATAMIENTOS ============
+
+Table treatments {
+  id objectid [pk, note: '_id. catalogo, moderado tamano']
+  category varchar [not null, note: 'enum/string: Preventivo, Restaurativo, Cirugia, Estetica']
+  code varchar [unique]
+  name varchar [not null]
+  description varchar
+  default_price decimal [not null]
+  default_duration_minutes int [default: 30]
+  is_active boolean [default: true]
+}
+
+Table treatment_plans {
+  id objectid [pk, note: '_id']
+  patient_id objectid [not null]
+  dentist_id objectid [not null]
+  title varchar [not null]
+  status varchar [default: 'proposed', note: 'proposed|accepted|in_progress|completed|cancelled']
+  total_estimated decimal
+  items varchar [note: 'array embebido: [{treatment_id, tooth_fdi, quantity, unit_price, status, appointment_id}]']
+  created_at datetime [not null]
+}
+
+Table medications {
+  id objectid [pk, note: '_id. catalogo chico']
+  name varchar [unique, not null]
+  default_dosage varchar
+}
+
+Table prescriptions {
+  id objectid [pk, note: '_id']
+  patient_id objectid [not null]
+  dentist_id objectid [not null]
+  clinical_record_id objectid
+  issued_at datetime [not null]
+  notes varchar
+  items varchar [note: 'array embebido: [{medication_id, dosage, frequency, duration_days, instructions}]']
+}
+
+// ============ FACTURACION / PAGOS ============
+
+Table invoices {
+  id objectid [pk, note: '_id']
+  clinic_id objectid [not null]
+  patient_id objectid [not null]
+  invoice_number varchar [unique, not null]
+  status varchar [default: 'draft', note: 'draft|issued|paid|partially_paid|void']
+  subtotal decimal [not null]
+  tax_amount decimal [default: 0]
+  total decimal [not null]
+  items varchar [note: 'array embebido: [{treatment_plan_item_ref, description, quantity, unit_price, total}]']
+  payments varchar [note: 'array embebido: [{payment_method, amount, paid_at, reference_code, received_by}]. si volumen crece separar coleccion']
+  issued_at datetime
+  due_at datetime
+  created_at datetime [not null]
+}
+
+// ============ INVENTARIO / PROVEEDORES ============
+
+Table suppliers {
+  id objectid [pk, note: '_id']
+  name varchar [not null]
+  contact_info varchar
+  tax_id varchar
+}
+
+Table inventory_items {
+  id objectid [pk, note: '_id']
+  clinic_id objectid [not null]
+  name varchar [not null]
+  sku varchar [unique]
+  unit varchar
+  reorder_level int [default: 0]
+  current_stock int [default: 0]
+}
+
+Table inventory_transactions {
+  id objectid [pk, note: '_id. coleccion propia: alto volumen, no embebir en inventory_items']
+  inventory_item_id objectid [not null]
+  type varchar [not null, note: 'in|out|adjustment']
+  quantity int [not null]
+  reason varchar
+  related_appointment_id objectid
+  created_by objectid [note: 'ref users.id']
+  created_at datetime [not null]
+}
+
+Table purchase_orders {
+  id objectid [pk, note: '_id']
+  supplier_id objectid [not null]
+  clinic_id objectid [not null]
+  status varchar [default: 'pending', note: 'pending|received|cancelled']
+  items varchar [note: 'array embebido: [{inventory_item_id, quantity, unit_cost}]']
+  ordered_at datetime [not null]
+  received_at datetime
+}
+
+// ============ NOTIFICACIONES / AUDITORIA / FEEDBACK ============
+
+Table notifications {
+  id objectid [pk, note: '_id. alto volumen, TTL index recomendado pa expirar viejas']
+  user_id objectid [note: 'destinatario interno, null si es a paciente']
+  patient_id objectid [note: 'destinatario paciente, null si es interno']
+  channel varchar [not null, note: 'sms|email|whatsapp|push|in_app']
+  title varchar
+  body varchar
+  status varchar [default: 'pending', note: 'pending|sent|failed|read']
+  sent_at datetime
+  created_at datetime [not null]
+}
+
+Table audit_logs {
+  id objectid [pk, note: '_id. alto volumen, considerar coleccion capped o TTL']
+  user_id objectid
+  entity_type varchar [not null, note: 'patient|appointment|invoice|...']
+  entity_id objectid [not null]
+  action varchar [not null, note: 'create|update|delete|void']
+  changes_json varchar [note: 'diff serializado']
+  created_at datetime [not null]
+}
+
+Table reviews {
+  id objectid [pk, note: '_id']
+  patient_id objectid [not null]
+  appointment_id objectid
+  rating int [not null, note: '1-5']
+  comment varchar
+  created_at datetime [not null]
+}
+
+// ============ RELACIONES (logicas, no constraints de Mongo) ============
+
+Ref: rooms.clinic_id > clinics.id
+Ref: users.clinic_id > clinics.id
+Ref: refresh_tokens.user_id > users.id
+
+Ref: dentists.user_id > users.id
+
+Ref: patient_documents.patient_id > patients.id
+Ref: patient_documents.uploaded_by > users.id
+Ref: patients.clinic_id > clinics.id
+
+Ref: appointments.clinic_id > clinics.id
+Ref: appointments.patient_id > patients.id
+Ref: appointments.dentist_id > dentists.id
+Ref: appointments.room_id > rooms.id
+Ref: appointments.created_by > users.id
+Ref: waitlist_entries.clinic_id > clinics.id
+Ref: waitlist_entries.patient_id > patients.id
+Ref: waitlist_entries.dentist_id > dentists.id
+
+Ref: clinical_records.patient_id > patients.id
+Ref: clinical_records.appointment_id > appointments.id
+Ref: clinical_records.dentist_id > dentists.id
+
+Ref: treatment_plans.patient_id > patients.id
+Ref: treatment_plans.dentist_id > dentists.id
+
+Ref: prescriptions.patient_id > patients.id
+Ref: prescriptions.dentist_id > dentists.id
+Ref: prescriptions.clinical_record_id > clinical_records.id
+
+Ref: invoices.clinic_id > clinics.id
+Ref: invoices.patient_id > patients.id
+
+Ref: inventory_items.clinic_id > clinics.id
+Ref: inventory_transactions.inventory_item_id > inventory_items.id
+Ref: inventory_transactions.related_appointment_id > appointments.id
+Ref: inventory_transactions.created_by > users.id
+Ref: purchase_orders.supplier_id > suppliers.id
+Ref: purchase_orders.clinic_id > clinics.id
+
+Ref: notifications.user_id > users.id
+Ref: notifications.patient_id > patients.id
+Ref: audit_logs.user_id > users.id
+Ref: reviews.patient_id > patients.id
+Ref: reviews.appointment_id > appointments.id

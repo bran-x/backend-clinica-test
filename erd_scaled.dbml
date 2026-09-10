@@ -1,0 +1,543 @@
+Project backend_clinica_scaled {
+  database_type: 'PostgreSQL'
+  Note: '''
+  ERD ampliado pa escalar backend-clinica-test.
+  Base actual (Mongo): users, patients, appointments -> ver erd.dbml
+  Este diseno asume migracion o modelo hibrido con mas robustez:
+  multi-sede, catalogo clinico, facturacion, inventario, auditoria.
+  '''
+}
+
+// ============ ORGANIZACION / MULTI-SEDE ============
+
+Table clinics {
+  id uuid [pk]
+  name varchar [not null]
+  tax_id varchar [unique, note: 'RUC/NIT']
+  address varchar
+  phone varchar
+  email varchar
+  timezone varchar [default: 'America/Lima']
+  is_active boolean [default: true]
+  created_at datetime [not null]
+}
+
+Table rooms {
+  id uuid [pk]
+  clinic_id uuid [not null]
+  name varchar [not null, note: 'Consultorio 1, Silla 2']
+  equipment_notes varchar
+  is_active boolean [default: true]
+}
+
+// ============ USUARIOS / AUTH / RBAC ============
+
+Table users {
+  id uuid [pk]
+  clinic_id uuid [note: 'sede base del usuario']
+  username varchar [unique, not null]
+  email varchar [unique]
+  password_hash varchar [not null]
+  full_name varchar [not null]
+  phone varchar
+  status varchar [not null, default: 'active', note: 'active|suspended|invited']
+  mfa_enabled boolean [default: false]
+  last_login_at datetime
+  created_at datetime [not null]
+  updated_at datetime [not null]
+}
+
+Table roles {
+  id uuid [pk]
+  name varchar [unique, not null, note: 'admin, dentist, hygienist, receptionist, accountant']
+  description varchar
+}
+
+Table permissions {
+  id uuid [pk]
+  code varchar [unique, not null, note: 'patients.read, invoices.void, etc']
+  description varchar
+}
+
+Table role_permissions {
+  role_id uuid [not null]
+  permission_id uuid [not null]
+
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+}
+
+Table user_roles {
+  user_id uuid [not null]
+  role_id uuid [not null]
+  clinic_id uuid [note: 'rol puede ser por sede']
+
+  indexes {
+    (user_id, role_id, clinic_id) [pk]
+  }
+}
+
+Table refresh_tokens {
+  id uuid [pk]
+  user_id uuid [not null]
+  token_hash varchar [not null]
+  expires_at datetime [not null]
+  revoked_at datetime
+  created_at datetime [not null]
+}
+
+// ============ ODONTOLOGOS / DISPONIBILIDAD ============
+
+Table specialties {
+  id uuid [pk]
+  name varchar [unique, not null, note: 'Ortodoncia, Endodoncia, Periodoncia']
+}
+
+Table dentists {
+  id uuid [pk]
+  user_id uuid [unique, not null]
+  license_number varchar [unique]
+  bio varchar
+  color_hex varchar [note: 'color pa calendario']
+}
+
+Table dentist_specialties {
+  dentist_id uuid [not null]
+  specialty_id uuid [not null]
+
+  indexes {
+    (dentist_id, specialty_id) [pk]
+  }
+}
+
+Table work_schedules {
+  id uuid [pk]
+  dentist_id uuid [not null]
+  clinic_id uuid [not null]
+  weekday int [not null, note: '0=domingo .. 6=sabado']
+  start_time time [not null]
+  end_time time [not null]
+}
+
+Table schedule_exceptions {
+  id uuid [pk]
+  dentist_id uuid [not null]
+  date date [not null]
+  is_available boolean [not null, default: false]
+  reason varchar [note: 'vacaciones, licencia, feriado']
+}
+
+// ============ PACIENTES ============
+
+Table patients {
+  id uuid [pk]
+  clinic_id uuid [not null]
+  first_name varchar [not null]
+  last_name varchar [not null]
+  document_type varchar [note: 'DNI, CE, pasaporte']
+  document_id varchar [not null]
+  email varchar
+  phone varchar
+  birth_date date
+  gender varchar
+  address varchar
+  emergency_contact_name varchar
+  emergency_contact_phone varchar
+  blood_type varchar
+  allergies varchar
+  medical_conditions varchar
+  notes varchar
+  referred_by varchar [note: 'como nos conocio']
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    (clinic_id, document_id) [unique]
+    (last_name, first_name)
+  }
+}
+
+Table patient_tags {
+  id uuid [pk]
+  name varchar [unique, not null, note: 'VIP, moroso, alergico-latex']
+  color_hex varchar
+}
+
+Table patient_tag_links {
+  patient_id uuid [not null]
+  tag_id uuid [not null]
+
+  indexes {
+    (patient_id, tag_id) [pk]
+  }
+}
+
+Table insurance_providers {
+  id uuid [pk]
+  name varchar [unique, not null]
+  contact_info varchar
+}
+
+Table patient_insurances {
+  id uuid [pk]
+  patient_id uuid [not null]
+  insurance_provider_id uuid [not null]
+  policy_number varchar [not null]
+  coverage_notes varchar
+  valid_until date
+}
+
+Table patient_documents {
+  id uuid [pk]
+  patient_id uuid [not null]
+  uploaded_by uuid [not null, note: 'ref users.id']
+  file_url varchar [not null]
+  file_type varchar [note: 'xray, consent_form, id_scan']
+  description varchar
+  created_at datetime [not null]
+}
+
+// ============ CITAS ============
+
+Table appointment_statuses {
+  id uuid [pk]
+  code varchar [unique, not null, note: 'scheduled|confirmed|checked_in|in_progress|completed|cancelled|no_show']
+}
+
+Table appointments {
+  id uuid [pk]
+  clinic_id uuid [not null]
+  patient_id uuid [not null]
+  dentist_id uuid [not null]
+  room_id uuid
+  status_id uuid [not null]
+  starts_at datetime [not null]
+  duration_minutes int [not null, default: 30]
+  reason varchar [not null]
+  cancellation_reason varchar
+  created_by uuid [note: 'ref users.id']
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    (dentist_id, starts_at)
+    (room_id, starts_at)
+    patient_id
+  }
+}
+
+Table appointment_reminders {
+  id uuid [pk]
+  appointment_id uuid [not null]
+  channel varchar [not null, note: 'sms|email|whatsapp|push']
+  scheduled_for datetime [not null]
+  sent_at datetime
+  status varchar [default: 'pending', note: 'pending|sent|failed']
+}
+
+Table waitlist_entries {
+  id uuid [pk]
+  clinic_id uuid [not null]
+  patient_id uuid [not null]
+  dentist_id uuid
+  desired_from date
+  desired_to date
+  notes varchar
+  status varchar [default: 'open', note: 'open|matched|closed']
+  created_at datetime [not null]
+}
+
+// ============ HISTORIA CLINICA / ODONTOGRAMA ============
+
+Table clinical_records {
+  id uuid [pk]
+  patient_id uuid [not null]
+  appointment_id uuid [note: 'visita asociada si aplica']
+  dentist_id uuid [not null]
+  chief_complaint varchar
+  diagnosis varchar
+  notes varchar
+  created_at datetime [not null]
+}
+
+Table teeth {
+  id uuid [pk]
+  fdi_code varchar [unique, not null, note: 'notacion FDI 11-48']
+  name varchar
+}
+
+Table odontogram_entries {
+  id uuid [pk]
+  clinical_record_id uuid [not null]
+  tooth_id uuid [not null]
+  surface varchar [note: 'mesial|distal|oclusal|vestibular|lingual']
+  condition varchar [not null, note: 'caries|restauracion|ausente|corona|implante']
+  notes varchar
+  created_at datetime [not null]
+}
+
+// ============ CATALOGO CLINICO / TRATAMIENTOS ============
+
+Table treatment_categories {
+  id uuid [pk]
+  name varchar [unique, not null, note: 'Preventivo, Restaurativo, Cirugia, Estetica']
+}
+
+Table treatments {
+  id uuid [pk]
+  category_id uuid [not null]
+  code varchar [unique, note: 'codigo CPT/CDT interno']
+  name varchar [not null]
+  description varchar
+  default_price decimal [not null]
+  default_duration_minutes int [default: 30]
+  is_active boolean [default: true]
+}
+
+Table treatment_plans {
+  id uuid [pk]
+  patient_id uuid [not null]
+  dentist_id uuid [not null]
+  title varchar [not null]
+  status varchar [default: 'proposed', note: 'proposed|accepted|in_progress|completed|cancelled']
+  total_estimated decimal
+  created_at datetime [not null]
+}
+
+Table treatment_plan_items {
+  id uuid [pk]
+  treatment_plan_id uuid [not null]
+  treatment_id uuid [not null]
+  tooth_id uuid
+  quantity int [default: 1]
+  unit_price decimal [not null]
+  status varchar [default: 'pending', note: 'pending|done|skipped']
+  appointment_id uuid [note: 'cita donde se ejecuto']
+}
+
+Table prescriptions {
+  id uuid [pk]
+  patient_id uuid [not null]
+  dentist_id uuid [not null]
+  clinical_record_id uuid
+  issued_at datetime [not null]
+  notes varchar
+}
+
+Table medications {
+  id uuid [pk]
+  name varchar [unique, not null]
+  default_dosage varchar
+}
+
+Table prescription_items {
+  id uuid [pk]
+  prescription_id uuid [not null]
+  medication_id uuid [not null]
+  dosage varchar [not null]
+  frequency varchar [not null]
+  duration_days int
+  instructions varchar
+}
+
+// ============ FACTURACION / PAGOS ============
+
+Table invoices {
+  id uuid [pk]
+  clinic_id uuid [not null]
+  patient_id uuid [not null]
+  invoice_number varchar [unique, not null]
+  status varchar [default: 'draft', note: 'draft|issued|paid|partially_paid|void']
+  subtotal decimal [not null]
+  tax_amount decimal [default: 0]
+  total decimal [not null]
+  issued_at datetime
+  due_at datetime
+  created_at datetime [not null]
+}
+
+Table invoice_items {
+  id uuid [pk]
+  invoice_id uuid [not null]
+  treatment_plan_item_id uuid
+  description varchar [not null]
+  quantity int [default: 1]
+  unit_price decimal [not null]
+  total decimal [not null]
+}
+
+Table payment_methods {
+  id uuid [pk]
+  name varchar [unique, not null, note: 'efectivo, tarjeta, yape, transferencia']
+}
+
+Table payments {
+  id uuid [pk]
+  invoice_id uuid [not null]
+  payment_method_id uuid [not null]
+  amount decimal [not null]
+  paid_at datetime [not null]
+  reference_code varchar
+  received_by uuid [note: 'ref users.id']
+}
+
+// ============ INVENTARIO / PROVEEDORES ============
+
+Table suppliers {
+  id uuid [pk]
+  name varchar [not null]
+  contact_info varchar
+  tax_id varchar
+}
+
+Table inventory_items {
+  id uuid [pk]
+  clinic_id uuid [not null]
+  name varchar [not null]
+  sku varchar [unique]
+  unit varchar [note: 'unidad, caja, ml']
+  reorder_level int [default: 0]
+  current_stock int [default: 0]
+}
+
+Table inventory_transactions {
+  id uuid [pk]
+  inventory_item_id uuid [not null]
+  type varchar [not null, note: 'in|out|adjustment']
+  quantity int [not null]
+  reason varchar [note: 'compra, uso en tratamiento, merma']
+  related_appointment_id uuid
+  created_by uuid [note: 'ref users.id']
+  created_at datetime [not null]
+}
+
+Table purchase_orders {
+  id uuid [pk]
+  supplier_id uuid [not null]
+  clinic_id uuid [not null]
+  status varchar [default: 'pending', note: 'pending|received|cancelled']
+  ordered_at datetime [not null]
+  received_at datetime
+}
+
+Table purchase_order_items {
+  id uuid [pk]
+  purchase_order_id uuid [not null]
+  inventory_item_id uuid [not null]
+  quantity int [not null]
+  unit_cost decimal [not null]
+}
+
+// ============ NOTIFICACIONES / AUDITORIA / FEEDBACK ============
+
+Table notifications {
+  id uuid [pk]
+  user_id uuid [note: 'destinatario interno, null si es a paciente']
+  patient_id uuid [note: 'destinatario paciente, null si es interno']
+  channel varchar [not null, note: 'sms|email|whatsapp|push|in_app']
+  title varchar
+  body varchar
+  status varchar [default: 'pending', note: 'pending|sent|failed|read']
+  sent_at datetime
+  created_at datetime [not null]
+}
+
+Table audit_logs {
+  id uuid [pk]
+  user_id uuid [note: 'quien hizo la accion']
+  entity_type varchar [not null, note: 'patient|appointment|invoice|...']
+  entity_id uuid [not null]
+  action varchar [not null, note: 'create|update|delete|void']
+  changes_json varchar [note: 'diff serializado']
+  created_at datetime [not null]
+}
+
+Table reviews {
+  id uuid [pk]
+  patient_id uuid [not null]
+  appointment_id uuid
+  rating int [not null, note: '1-5']
+  comment varchar
+  created_at datetime [not null]
+}
+
+// ============ RELACIONES ============
+
+Ref: rooms.clinic_id > clinics.id
+Ref: users.clinic_id > clinics.id
+Ref: role_permissions.role_id > roles.id
+Ref: role_permissions.permission_id > permissions.id
+Ref: user_roles.user_id > users.id
+Ref: user_roles.role_id > roles.id
+Ref: user_roles.clinic_id > clinics.id
+Ref: refresh_tokens.user_id > users.id
+
+Ref: dentists.user_id > users.id
+Ref: dentist_specialties.dentist_id > dentists.id
+Ref: dentist_specialties.specialty_id > specialties.id
+Ref: work_schedules.dentist_id > dentists.id
+Ref: work_schedules.clinic_id > clinics.id
+Ref: schedule_exceptions.dentist_id > dentists.id
+
+Ref: patients.clinic_id > clinics.id
+Ref: patient_tag_links.patient_id > patients.id
+Ref: patient_tag_links.tag_id > patient_tags.id
+Ref: patient_insurances.patient_id > patients.id
+Ref: patient_insurances.insurance_provider_id > insurance_providers.id
+Ref: patient_documents.patient_id > patients.id
+Ref: patient_documents.uploaded_by > users.id
+
+Ref: appointments.clinic_id > clinics.id
+Ref: appointments.patient_id > patients.id
+Ref: appointments.dentist_id > dentists.id
+Ref: appointments.room_id > rooms.id
+Ref: appointments.status_id > appointment_statuses.id
+Ref: appointments.created_by > users.id
+Ref: appointment_reminders.appointment_id > appointments.id
+Ref: waitlist_entries.clinic_id > clinics.id
+Ref: waitlist_entries.patient_id > patients.id
+Ref: waitlist_entries.dentist_id > dentists.id
+
+Ref: clinical_records.patient_id > patients.id
+Ref: clinical_records.appointment_id > appointments.id
+Ref: clinical_records.dentist_id > dentists.id
+Ref: odontogram_entries.clinical_record_id > clinical_records.id
+Ref: odontogram_entries.tooth_id > teeth.id
+
+Ref: treatments.category_id > treatment_categories.id
+Ref: treatment_plans.patient_id > patients.id
+Ref: treatment_plans.dentist_id > dentists.id
+Ref: treatment_plan_items.treatment_plan_id > treatment_plans.id
+Ref: treatment_plan_items.treatment_id > treatments.id
+Ref: treatment_plan_items.tooth_id > teeth.id
+Ref: treatment_plan_items.appointment_id > appointments.id
+
+Ref: prescriptions.patient_id > patients.id
+Ref: prescriptions.dentist_id > dentists.id
+Ref: prescriptions.clinical_record_id > clinical_records.id
+Ref: prescription_items.prescription_id > prescriptions.id
+Ref: prescription_items.medication_id > medications.id
+
+Ref: invoices.clinic_id > clinics.id
+Ref: invoices.patient_id > patients.id
+Ref: invoice_items.invoice_id > invoices.id
+Ref: invoice_items.treatment_plan_item_id > treatment_plan_items.id
+Ref: payments.invoice_id > invoices.id
+Ref: payments.payment_method_id > payment_methods.id
+Ref: payments.received_by > users.id
+
+Ref: inventory_items.clinic_id > clinics.id
+Ref: inventory_transactions.inventory_item_id > inventory_items.id
+Ref: inventory_transactions.related_appointment_id > appointments.id
+Ref: inventory_transactions.created_by > users.id
+Ref: purchase_orders.supplier_id > suppliers.id
+Ref: purchase_orders.clinic_id > clinics.id
+Ref: purchase_order_items.purchase_order_id > purchase_orders.id
+Ref: purchase_order_items.inventory_item_id > inventory_items.id
+
+Ref: notifications.user_id > users.id
+Ref: notifications.patient_id > patients.id
+Ref: audit_logs.user_id > users.id
+Ref: reviews.patient_id > patients.id
+Ref: reviews.appointment_id > appointments.id

@@ -68,7 +68,7 @@ Usuarios sembrados: `admin` / `admin123` (rol admin) y `recepcion` / `recepcion1
 | Método | Ruta | Descripción |
 |---|---|---|
 | POST | `/appointments` | Agendar (409 si el dentista ya está ocupado) |
-| GET | `/appointments` | Filtros: `patient_id`, `dentist_name`, `status`, `date_from`, `date_to` |
+| GET | `/appointments` | Filtros: `patient_id`, `dentist_id`, `status`, `date_from`, `date_to` |
 | GET | `/appointments/{id}` | Obtener una |
 | PUT | `/appointments/{id}` | Actualizar; revalida solapamiento |
 | PATCH | `/appointments/{id}/status` | `scheduled` / `completed` / `cancelled` |
@@ -129,6 +129,38 @@ python seed.py
 **mongo-express**
 
 Va con basic auth (`ME_CONFIG_BASICAUTH=true`) y credenciales generadas — sin eso el panel quedaría abierto a internet con acceso total a la base. Aun así da control completo sobre los datos: si no hace falta para la demo, lo más seguro es eliminar ese servicio del compose. Si se deja, conviene además restringirlo por IP en el proxy.
+
+## Alcance y backlog
+
+Esta demo escaló su modelo de datos a partir de `erd_scaled_mongo.md` (ERD 100% Mongo, ~25 colecciones). De esa ampliación, esta etapa implementó:
+
+- **Odontólogos + agenda**: CRUD de odontólogos (`/dentists`), horario recurrente semanal (`work_schedule`) y excepciones puntuales (`schedule_exceptions`); las citas ahora referencian `dentist_id` y validan solapamiento **y** disponibilidad de horario.
+- **Historia clínica + odontograma**: CRUD de registros clínicos (`/clinical-records`) con entradas de odontograma por pieza FDI; catálogo de tratamientos (`/treatments`) y planes de tratamiento (`/treatment-plans`) con total estimado calculado.
+
+Quedan pendientes para una siguiente etapa (documentados en `erd_scaled_mongo.md`, no implementados aún):
+
+- Multi-sede y RBAC completo (permisos granulares por rol/sede).
+- Facturación y pagos.
+- Inventario y proveedores.
+- Notificaciones (recordatorios de cita) y auditoría.
+- Reseñas/feedback de pacientes.
+- Lista de espera (waitlist).
+- Prescripciones.
+
+**Endpoints**
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| POST/GET | `/dentists` | Crear / listar (`q`, `is_active`) |
+| GET/PUT/DELETE | `/dentists/{id}` | Obtener / actualizar / eliminar (409 si tiene citas activas) |
+| POST/GET | `/clinical-records` | Crear / listar (`patient_id`, `dentist_id`) |
+| GET/PUT/DELETE | `/clinical-records/{id}` | Obtener / actualizar / eliminar |
+| POST/GET | `/treatments` | Crear / listar (`q`, `category`, `is_active`) |
+| GET/PUT/DELETE | `/treatments/{id}` | Obtener / actualizar / eliminar |
+| POST/GET | `/treatment-plans` | Crear / listar (`patient_id`, `dentist_id`) |
+| GET/PUT/DELETE | `/treatment-plans/{id}` | Obtener / actualizar / eliminar |
+
+`GET /appointments` ahora también filtra por `dentist_id` (antes `dentist_name`); `AppointmentOut` conserva `dentist_name` como snapshot desnormalizado al momento de agendar.
 
 ## Notas para producción
 

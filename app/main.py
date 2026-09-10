@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import close_client, create_indexes, get_client
-from .routers import appointments, auth, patients
+from .routers import appointments, auth, clinical_records, dentists, patients, treatment_plans, treatments
 
 
 @asynccontextmanager
@@ -39,7 +39,11 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(patients.router)
+app.include_router(dentists.router)
 app.include_router(appointments.router)
+app.include_router(clinical_records.router)
+app.include_router(treatments.router)
+app.include_router(treatment_plans.router)
 
 
 @app.get("/health", tags=["Estado"], summary="Comprobar API y conexión a Mongo")
