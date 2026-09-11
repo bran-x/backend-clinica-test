@@ -4,8 +4,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from ..database import get_db
-from ..models import TreatmentCreate, TreatmentOut, TreatmentUpdate, serialize, to_object_id
+from ..models import TreatmentCreate, TreatmentOut, TreatmentUpdate, serialize
 from ..security import get_current_user
+from ..utils import make_get_or_404, require_no_pending_update
 
 router = APIRouter(
     prefix="/treatments",
@@ -14,12 +15,7 @@ router = APIRouter(
 )
 
 
-async def _get_or_404(treatment_id: str) -> dict[str, Any]:
-    oid = to_object_id(treatment_id)
-    doc = await get_db().treatments.find_one({"_id": oid}) if oid else None
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tratamiento no encontrado")
-    return doc
+_get_or_404 = make_get_or_404(lambda: get_db().treatments, "Tratamiento no encontrado")
 
 
 @router.post(
@@ -81,11 +77,7 @@ async def update_treatment(treatment_id: str, payload: TreatmentUpdate) -> Any:
     current = await _get_or_404(treatment_id)
 
     changes = payload.model_dump(exclude_unset=True)
-    if not changes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se envió ningún campo para actualizar",
-        )
+    require_no_pending_update(changes)
 
     doc = await get_db().treatments.find_one_and_update(
         {"_id": current["_id"]},
@@ -99,8 +91,21 @@ async def update_treatment(treatment_id: str, payload: TreatmentUpdate) -> Any:
     "/{treatment_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Eliminar tratamiento del catálogo",
+    description="Rechaza con 409 si algún plan de tratamiento todavía referencia este tratamiento en sus items.",
 )
 async def delete_treatment(treatment_id: str) -> Response:
     current = await _get_or_404(treatment_id)
+
+    # `treatment_plans.items[].treatment_id` se guarda como string (ver TreatmentPlanItem),
+    # no como ObjectId, así que se compara contra el id en formato string.
+    referenced_by_plan = await get_db().treatment_plans.find_one(
+        {"items.treatment_id": str(current["_id"])}
+    )
+    if referenced_by_plan:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No se puede eliminar: el tratamiento está referenciado en un plan de tratamiento",
+        )
+
     await get_db().treatments.delete_one({"_id": current["_id"]})
     return Response(status_code=status.HTTP_204_NO_CONTENT)

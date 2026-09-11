@@ -38,8 +38,8 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict[str, Any
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
         user_id = payload.get("sub")
-    except JWTError:
-        raise credentials_error
+    except JWTError as exc:
+        raise credentials_error from exc
 
     oid = to_object_id(user_id) if user_id else None
     if oid is None:
