@@ -7,6 +7,7 @@ from pymongo.errors import DuplicateKeyError
 from ..database import get_db
 from ..models import PatientCreate, PatientOut, PatientUpdate, serialize, to_object_id
 from ..security import get_current_user
+from ..utils import make_get_or_404, require_no_pending_update
 
 router = APIRouter(
     prefix="/patients",
@@ -22,12 +23,7 @@ def _encode_dates(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-async def _get_or_404(patient_id: str) -> dict[str, Any]:
-    oid = to_object_id(patient_id)
-    doc = await get_db().patients.find_one({"_id": oid}) if oid else None
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paciente no encontrado")
-    return doc
+_get_or_404 = make_get_or_404(lambda: get_db().patients, "Paciente no encontrado")
 
 
 @router.post(
@@ -44,11 +40,11 @@ async def create_patient(payload: PatientCreate) -> Any:
 
     try:
         result = await get_db().patients.insert_one(doc)
-    except DuplicateKeyError:
+    except DuplicateKeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Ya existe un paciente con documento '{payload.document_id}'",
-        )
+        ) from exc
     doc["_id"] = result.inserted_id
     return serialize(doc)
 
@@ -91,11 +87,7 @@ async def update_patient(patient_id: str, payload: PatientUpdate) -> Any:
     await _get_or_404(patient_id)
 
     changes = _encode_dates(payload.model_dump(exclude_unset=True))
-    if not changes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se envió ningún campo para actualizar",
-        )
+    require_no_pending_update(changes)
     changes["updated_at"] = datetime.now(timezone.utc)
 
     try:
@@ -104,11 +96,11 @@ async def update_patient(patient_id: str, payload: PatientUpdate) -> Any:
             {"$set": changes},
             return_document=True,
         )
-    except DuplicateKeyError:
+    except DuplicateKeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Ya existe un paciente con documento '{changes.get('document_id')}'",
-        )
+        ) from exc
     return serialize(doc)
 
 

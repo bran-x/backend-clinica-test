@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from ..database import get_db
 from ..models import (
@@ -11,9 +11,9 @@ from ..models import (
     TreatmentPlanStatus,
     TreatmentPlanUpdate,
     serialize,
-    to_object_id,
 )
 from ..security import get_current_user
+from ..utils import make_get_or_404, require_no_pending_update, require_reference
 
 router = APIRouter(
     prefix="/treatment-plans",
@@ -22,42 +22,28 @@ router = APIRouter(
 )
 
 
-async def _get_or_404(plan_id: str) -> dict[str, Any]:
-    oid = to_object_id(plan_id)
-    doc = await get_db().treatment_plans.find_one({"_id": oid}) if oid else None
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan de tratamiento no encontrado")
-    return doc
+_get_or_404 = make_get_or_404(lambda: get_db().treatment_plans, "Plan de tratamiento no encontrado")
 
 
 async def _patient_or_404(patient_id: str):
-    oid = to_object_id(patient_id)
-    if oid is None or await get_db().patients.find_one({"_id": oid}) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No existe un paciente con id '{patient_id}'",
-        )
-    return oid
+    return await require_reference(
+        get_db().patients, patient_id, not_found_detail=f"No existe un paciente con id '{patient_id}'"
+    )
 
 
 async def _dentist_or_404(dentist_id: str):
-    oid = to_object_id(dentist_id)
-    if oid is None or await get_db().dentists.find_one({"_id": oid}) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No existe un odontólogo con id '{dentist_id}'",
-        )
-    return oid
+    return await require_reference(
+        get_db().dentists, dentist_id, not_found_detail=f"No existe un odontólogo con id '{dentist_id}'"
+    )
 
 
 async def _validate_items(items: list[TreatmentPlanItem]) -> None:
     for item in items:
-        oid = to_object_id(item.treatment_id)
-        if oid is None or await get_db().treatments.find_one({"_id": oid}) is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No existe un tratamiento con id '{item.treatment_id}'",
-            )
+        await require_reference(
+            get_db().treatments,
+            item.treatment_id,
+            not_found_detail=f"No existe un tratamiento con id '{item.treatment_id}'",
+        )
 
 
 def _total(items: list[dict[str, Any]]) -> float:
@@ -128,11 +114,7 @@ async def update_treatment_plan(plan_id: str, payload: TreatmentPlanUpdate) -> A
     current = await _get_or_404(plan_id)
 
     changes = payload.model_dump(exclude_unset=True)
-    if not changes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se envió ningún campo para actualizar",
-        )
+    require_no_pending_update(changes)
     if "status" in changes:
         changes["status"] = changes["status"].value
     if "items" in changes:

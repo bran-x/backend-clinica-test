@@ -15,6 +15,7 @@ from ..models import (
     to_object_id,
 )
 from ..security import get_current_user
+from ..utils import make_get_or_404, require_no_pending_update, require_reference
 
 router = APIRouter(
     prefix="/appointments",
@@ -23,22 +24,13 @@ router = APIRouter(
 )
 
 
-async def _get_or_404(appointment_id: str) -> dict[str, Any]:
-    oid = to_object_id(appointment_id)
-    doc = await get_db().appointments.find_one({"_id": oid}) if oid else None
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cita no encontrada")
-    return doc
+_get_or_404 = make_get_or_404(lambda: get_db().appointments, "Cita no encontrada")
 
 
 async def _patient_or_404(patient_id: str) -> ObjectId:
-    oid = to_object_id(patient_id)
-    if oid is None or await get_db().patients.find_one({"_id": oid}) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No existe un paciente con id '{patient_id}'",
-        )
-    return oid
+    return await require_reference(
+        get_db().patients, patient_id, not_found_detail=f"No existe un paciente con id '{patient_id}'"
+    )
 
 
 async def _dentist_or_404(dentist_id: str) -> dict[str, Any]:
@@ -111,33 +103,30 @@ async def _assert_no_overlap(
 ) -> None:
     """Dos citas del mismo dentista se solapan si una empieza antes de que la otra termine.
 
-    Las citas canceladas liberan el horario.
+    Las citas canceladas liberan el horario. El filtro grueso (`starts_at < fin_nueva`) se
+    resuelve en Mongo; la comparación exacta del fin de cada candidata se hace en Python
+    para no depender de aritmética de fechas dentro de `$expr` (evita acoplarse a
+    particularidades de una versión de Mongo y es más simple de leer/testear).
     """
     ends_at = starts_at + timedelta(minutes=duration_minutes)
     query: dict[str, Any] = {
         "dentist_id": dentist_id,
         "status": {"$ne": AppointmentStatus.cancelled.value},
         "starts_at": {"$lt": ends_at},
-        # fin de la cita existente > inicio de la nueva; el fin se calcula al vuelo
-        "$expr": {
-            "$gt": [
-                {"$add": ["$starts_at", {"$multiply": ["$duration_minutes", 60000]}]},
-                starts_at,
-            ]
-        },
     }
     if exclude_id is not None:
         query["_id"] = {"$ne": exclude_id}
 
-    clash = await get_db().appointments.find_one(query)
-    if clash is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"{clash['dentist_name']} ya tiene una cita de {clash['starts_at']:%Y-%m-%d %H:%M} "
-                f"por {clash['duration_minutes']} minutos"
-            ),
-        )
+    async for candidate in get_db().appointments.find(query):
+        candidate_ends_at = candidate["starts_at"] + timedelta(minutes=candidate["duration_minutes"])
+        if candidate_ends_at > starts_at:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"{candidate['dentist_name']} ya tiene una cita de "
+                    f"{candidate['starts_at']:%Y-%m-%d %H:%M} por {candidate['duration_minutes']} minutos"
+                ),
+            )
 
 
 @router.post(
@@ -228,11 +217,7 @@ async def update_appointment(appointment_id: str, payload: AppointmentUpdate) ->
     current = await _get_or_404(appointment_id)
 
     changes = payload.model_dump(exclude_unset=True)
-    if not changes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se envió ningún campo para actualizar",
-        )
+    require_no_pending_update(changes)
     if "status" in changes:
         changes["status"] = changes["status"].value
 

@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from ..database import get_db
-from ..models import ClinicalRecordCreate, ClinicalRecordOut, ClinicalRecordUpdate, serialize, to_object_id
+from ..models import ClinicalRecordCreate, ClinicalRecordOut, ClinicalRecordUpdate, serialize
 from ..security import get_current_user
+from ..utils import make_get_or_404, require_no_pending_update, require_reference
 
 router = APIRouter(
     prefix="/clinical-records",
@@ -14,42 +15,27 @@ router = APIRouter(
 )
 
 
-async def _get_or_404(record_id: str) -> dict[str, Any]:
-    oid = to_object_id(record_id)
-    doc = await get_db().clinical_records.find_one({"_id": oid}) if oid else None
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Registro clínico no encontrado")
-    return doc
+_get_or_404 = make_get_or_404(lambda: get_db().clinical_records, "Registro clínico no encontrado")
 
 
 async def _patient_or_404(patient_id: str):
-    oid = to_object_id(patient_id)
-    if oid is None or await get_db().patients.find_one({"_id": oid}) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No existe un paciente con id '{patient_id}'",
-        )
-    return oid
+    return await require_reference(
+        get_db().patients, patient_id, not_found_detail=f"No existe un paciente con id '{patient_id}'"
+    )
 
 
 async def _dentist_or_404(dentist_id: str):
-    oid = to_object_id(dentist_id)
-    if oid is None or await get_db().dentists.find_one({"_id": oid}) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No existe un odontólogo con id '{dentist_id}'",
-        )
-    return oid
+    return await require_reference(
+        get_db().dentists, dentist_id, not_found_detail=f"No existe un odontólogo con id '{dentist_id}'"
+    )
 
 
 async def _appointment_or_404(appointment_id: str):
-    oid = to_object_id(appointment_id)
-    if oid is None or await get_db().appointments.find_one({"_id": oid}) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No existe una cita con id '{appointment_id}'",
-        )
-    return oid
+    return await require_reference(
+        get_db().appointments,
+        appointment_id,
+        not_found_detail=f"No existe una cita con id '{appointment_id}'",
+    )
 
 
 @router.post(
@@ -108,17 +94,16 @@ async def get_clinical_record(record_id: str) -> Any:
     "/{record_id}",
     response_model=ClinicalRecordOut,
     summary="Actualizar registro de historia clínica",
-    description="Actualización parcial: solo se tocan los campos enviados. `odontogram_entries` reemplaza la lista completa.",
+    description=(
+        "Actualización parcial: solo se tocan los campos enviados. "
+        "`odontogram_entries` reemplaza la lista completa."
+    ),
 )
 async def update_clinical_record(record_id: str, payload: ClinicalRecordUpdate) -> Any:
     current = await _get_or_404(record_id)
 
     changes = payload.model_dump(exclude_unset=True)
-    if not changes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se envió ningún campo para actualizar",
-        )
+    require_no_pending_update(changes)
 
     doc = await get_db().clinical_records.find_one_and_update(
         {"_id": current["_id"]},

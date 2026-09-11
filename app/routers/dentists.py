@@ -4,8 +4,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from ..database import get_db
-from ..models import DentistCreate, DentistOut, DentistUpdate, serialize, to_object_id
+from ..models import DentistCreate, DentistOut, DentistUpdate, serialize
 from ..security import get_current_user
+from ..utils import make_get_or_404, require_no_pending_update
 
 router = APIRouter(
     prefix="/dentists",
@@ -14,12 +15,7 @@ router = APIRouter(
 )
 
 
-async def _get_or_404(dentist_id: str) -> dict[str, Any]:
-    oid = to_object_id(dentist_id)
-    doc = await get_db().dentists.find_one({"_id": oid}) if oid else None
-    if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Odontólogo no encontrado")
-    return doc
+_get_or_404 = make_get_or_404(lambda: get_db().dentists, "Odontólogo no encontrado")
 
 
 @router.post(
@@ -80,11 +76,7 @@ async def update_dentist(dentist_id: str, payload: DentistUpdate) -> Any:
     current = await _get_or_404(dentist_id)
 
     changes = payload.model_dump(mode="json", exclude_unset=True)
-    if not changes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se envió ningún campo para actualizar",
-        )
+    require_no_pending_update(changes)
     changes["updated_at"] = datetime.now(timezone.utc)
 
     doc = await get_db().dentists.find_one_and_update(
