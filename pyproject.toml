@@ -1,0 +1,36 @@
+[tool.pytest.ini_options]
+# Repo root en el sys.path para poder hacer `from app...` y `import seed` desde tests/,
+# sin importar desde dónde se invoque pytest.
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--cov=app --cov-report=xml --cov-report=term-missing"
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/__init__.py"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+exclude = [".venv", "__pycache__"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "B",   # flake8-bugbear
+    "C90", # mccabe complexity
+    "I",   # isort
+]
+ignore = [
+    "B008", # function calls in default args (needed for FastAPI's Depends/Query pattern)
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"seed.py" = ["C90"]
